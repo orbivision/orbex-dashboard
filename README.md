@@ -5,7 +5,7 @@ A live progress dashboard for an [Orbex](https://github.com/orbivision/orbex) wo
 this is the same picture as a page you can leave open in a tab. It **refreshes itself every
 10 minutes**.
 
-<img src="assets/dashboard-sample.png" alt="The dashboard rendered from orbex's sample workspace: status counts, in-flight project cards, weekly throughput and cycle-time charts" width="720">
+<img src="assets/dashboard-sample.png" alt="The dashboard rendered from orbex's sample workspace: side navigation, status counts, in-flight project cards and the weekly throughput chart" width="720">
 
 It shows what the built-in dashboard shows: projects in flight, weekly throughput, cycle time, a
 timeline, the inbox, memory due for review, the backlog and any problems in the plans. It also
@@ -13,8 +13,10 @@ tells you when your checkout is **behind `origin`**. Beyond that:
 
 - **Capture** an idea from any page, straight into the workspace's inbox. See
   [Capturing ideas](#capturing-ideas).
+- **Inbox**: read and edit captures before you triage them, or discard one. See
+  [Editing and discarding](#editing-and-discarding).
 - **Projects**: every project, filtered by status or repo and searchable, with each `plan.md`
-  rendered in the page.
+  rendered in the page. A **backlog** filter lists `BACKLOG.md`'s items after the projects.
 - **Host it** on Netlify behind a GitHub sign-in to use it from your phone. See
   [Hosting on Netlify](#hosting-on-netlify). Running it locally needs none of that.
 
@@ -68,8 +70,8 @@ that data.
   status would be a second list to keep in sync, and a second list drifts. To change what the
   page shows, change the plans, then wait for the next refresh or click **Refresh**. The Projects
   view displays a plan's text, but it derives nothing from it.
-- **It makes one kind of write: Capture creates a new file under `inbox/`.** It never edits or
-  deletes a file, and never touches `BACKLOG.md` or a plan.
+- **It writes only inside `inbox/`.** Capture creates a new file there, and the Inbox view can
+  rewrite a capture's title and notes or delete it. It never touches `BACKLOG.md` or a plan.
 - **Refreshing re-reads your local checkout.** It doesn't pull. Work committed on another
   machine shows up after you `git pull`, so the page tells you how far behind `origin` you are
   (from a read-only `git fetch`). It never changes your working tree.
@@ -116,6 +118,22 @@ of editing.
 |---|---|
 | Local | Written to your working tree, **not committed**. Commit it with your other work (orbex's Stop hook reminds you). |
 | Hosted | **Committed** to the workspace repo's branch through the GitHub API, as `inbox: <title>`. `git pull` to see it locally. |
+
+### Editing and discarding
+
+<img src="assets/inbox-sample.png" alt="The Inbox view: the list of captures beside an editor with Title and Notes fields, and Discard, Revert and Save buttons" width="720">
+
+**Inbox** in the side navigation lists the captures and any open GitHub Issues. Open a capture to
+fix its title or notes before you triage it, or **Discard** it (after a confirmation) if it's not
+worth keeping. Saving keeps the file's frontmatter and anything else above the title as it was.
+Issues are shown read-only; edit those on GitHub.
+
+Every save and discard carries the version of the file you opened, its git blob sha. If the
+file changed since then, on another machine or in another tab, the write is refused and the
+editor offers to load the newer version, keeping what you typed. Locally that check is the only
+protection: a capture is usually uncommitted, so git can't undo an overwrite. Hosted, GitHub
+makes the same check, and edits and discards are commits (`inbox: edit <title>`,
+`inbox: discard <title>`), so `git pull` brings them down like captures.
 
 This needs an orbex recent enough to read `inbox/`. With an older one the page says so instead
 of hiding captures.
