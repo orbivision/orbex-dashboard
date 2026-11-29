@@ -3,8 +3,9 @@
 // There is no checkout on a Netlify Function, and downloading the repo per request is out (the
 // workspace this was built for carries ~48 MB of screenshots). But orbex's producers read exactly
 // four things: the `.orbex-workspace` marker, projects/*/(plan|recommendation).md, BACKLOG.md and
-// context/memory/*.md — plus inbox/*.md since ORBI-92. One GraphQL query fetches only those as
-// text, they're written to a throwaway directory, and the REAL producers run there with --no-gh.
+// context/memory/*.md — plus inbox/*.md since ORBI-92. Only those are downloaded (one tree listing,
+// then their text by blob sha, cached per warm instance — see fetchInputs), written to a throwaway
+// directory, and the REAL producers run there with --no-gh.
 // Re-implementing them here would be a second frontmatter reader that can disagree with the first.
 //
 // GitHub Issues come from REST instead of `gh`, and are merged in exactly as next.mjs would.
@@ -24,17 +25,25 @@ import { captureContent, captureFilename, captureItem, conflict, editedContent, 
 const API = 'https://api.github.com';
 const PLAN_NAMES = ['plan.md', 'recommendation.md'];
 
-const BLOB = '... on Blob { text isBinary }';
-const QUERY = `query($owner: String!, $name: String!, $ref: String!, $marker: String!, $backlog: String!, $projects: String!, $memory: String!, $inbox: String!) {
-  repository(owner: $owner, name: $name) {
-    ref(qualifiedName: $ref) { name target { oid } }
-    marker: object(expression: $marker) { ${BLOB} }
-    backlog: object(expression: $backlog) { ${BLOB} }
-    projects: object(expression: $projects) { ... on Tree { entries { name type object { ... on Tree { entries { name type object { ${BLOB} } } } } } } }
-    memory: object(expression: $memory) { ... on Tree { entries { name type object { ${BLOB} } } } }
-    inbox: object(expression: $inbox) { ... on Tree { entries { name type object { ${BLOB} } } } }
-  }
-}`;
+/** The files the producers read, relative to the workspace root — nothing else is downloaded. */
+function isInput(rel) {
+  if (rel === '.orbex-workspace' || rel === 'BACKLOG.md') return true;
+  const parts = rel.split('/');
+  if (parts.length === 3 && parts[0] === 'projects') return PLAN_NAMES.includes(parts[2]);
+  if (parts.length === 3 && parts[0] === 'context' && parts[1] === 'memory') return parts[2].endsWith('.md');
+  if (parts.length === 2 && parts[0] === 'inbox') return parts[1].endsWith('.md');
+  return false;
+}
+
+/**
+ * Blob texts by sha, in batches of this many per GraphQL query, a few queries at a time. One query
+ * for every file's text (the first design) took 3–8 s for ~140 files / 1.7 MB and drew GitHub's
+ * 504 near its ~10 s GraphQL limit; batches of 40 by sha take ~0.4 s for the lot (ORBI-92).
+ */
+const BLOB_BATCH = 40;
+const BLOB_PARALLEL = 4;
+const blobQuery = (oids) =>
+  `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${oids.map((oid, i) => `b${i}: object(oid: "${oid}") { ... on Blob { text } }`).join(' ')} } }`;
 
 export class GitHubError extends Error {
   constructor(message, status) {
@@ -65,6 +74,8 @@ export class GitHubSource {
     this.noGh = noGh;
     this.kind = 'github';
     this.branch = config.branch;
+    /** @type {Map<string, string | null>} blob sha → text, for this warm instance (see blobs()) */
+    this.blobCache = new Map();
   }
 
   get name() {
@@ -97,50 +108,69 @@ export class GitHubSource {
     return this.branch;
   }
 
-  /** The producers' inputs as { relPath: text } plus the head commit. */
+  /**
+   * The producers' inputs as { relPath: text } plus the head commit, in three cheap steps:
+   *   1. the branch's head commit sha (pins the rest to one commit),
+   *   2. that commit's whole tree in ONE REST call — every path and blob sha, no content (~0.4 s;
+   *      walking 95 project folders through GraphQL took ~1.7 s even without content),
+   *   3. the text of only the blobs this instance hasn't already seen, batched by sha.
+   * A warm function therefore downloads only what changed since its last snapshot.
+   */
   async fetchInputs() {
     const branch = await this.resolveBranch();
-    const p = this.config.prefix;
-    const expr = (rel) => `refs/heads/${branch}:${p}${rel}`;
-    const res = await this.api('/graphql', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        query: QUERY,
-        variables: {
-          owner: this.config.owner, name: this.config.name, ref: `refs/heads/${branch}`,
-          marker: expr('.orbex-workspace'), backlog: expr('BACKLOG.md'),
-          projects: expr('projects'), memory: expr('context/memory'), inbox: expr('inbox'),
-        },
-      }),
-    });
-    const out = await res.json();
-    if (out.errors?.length) throw new GitHubError(`GitHub GraphQL: ${out.errors.map((e) => e.message).join('; ')}`, 502);
-    const r = out.data?.repository;
-    if (!r) throw new GitHubError(`repository ${this.config.owner}/${this.config.name} not found, or the token can't read it`, 404);
-    if (!r.ref) throw new GitHubError(`branch ${branch} not found`, 404);
-    if (!r.marker?.text) throw new GitHubError(`${p}.orbex-workspace not found on ${branch} — is ORBEX_WORKSPACE_PATH right?`, 404);
+    const { owner, name, prefix: p } = this.config;
+    const repo = `/repos/${owner}/${name}`;
 
-    const files = { '.orbex-workspace': r.marker.text };
-    if (r.backlog?.text != null) files['BACKLOG.md'] = r.backlog.text;
-    for (const dir of r.projects?.entries ?? []) {
-      if (dir.type !== 'tree') continue;
-      for (const f of dir.object?.entries ?? []) {
-        if (PLAN_NAMES.includes(f.name) && f.object?.text != null) files[`projects/${dir.name}/${f.name}`] = f.object.text;
+    let oid;
+    try {
+      oid = (await (await this.api(`${repo}/commits/${encodeURIComponent(branch)}`, { headers: { accept: 'application/vnd.github.sha' } })).text()).trim();
+    } catch (e) {
+      if (e.status === 404 || e.status === 422) throw new GitHubError(`${owner}/${name} or its branch ${branch} not found, or the token can't read it`, 404);
+      throw e;
+    }
+    const tree = await (await this.api(`${repo}/git/trees/${oid}?recursive=1`)).json();
+    if (tree.truncated) throw new GitHubError(`${owner}/${name} has too many files for one tree listing`, 502);
+
+    const wanted = new Map(); // relPath → blob sha
+    const dirs = [];
+    for (const e of tree.tree ?? []) {
+      if (!e.path.startsWith(p)) continue;
+      const rel = e.path.slice(p.length);
+      if (e.type === 'tree') {
+        // next.mjs reports a MISSING memory directory as an error, not as "nothing due".
+        if (rel === 'context/memory' || rel === 'inbox') dirs.push(rel);
+      } else if (e.type === 'blob' && isInput(rel)) {
+        wanted.set(rel, e.sha);
       }
     }
-    // A workspace with memory always has a directory for it; mark its existence even if empty,
-    // because next.mjs reports a MISSING memory directory as an error, not as "nothing due".
-    const dirs = [];
-    if (r.memory) dirs.push('context/memory');
-    for (const f of r.memory?.entries ?? []) {
-      if (f.type === 'blob' && f.name.endsWith('.md') && f.object?.text != null) files[`context/memory/${f.name}`] = f.object.text;
-    }
-    if (r.inbox) dirs.push('inbox');
-    for (const f of r.inbox?.entries ?? []) {
-      if (f.type === 'blob' && f.name.endsWith('.md') && f.object?.text != null) files[`inbox/${f.name}`] = f.object.text;
-    }
-    return { files, dirs, branch, oid: r.ref.target.oid };
+    if (!wanted.has('.orbex-workspace')) throw new GitHubError(`${p}.orbex-workspace not found on ${branch} — is ORBEX_WORKSPACE_PATH right?`, 404);
+
+    const texts = await this.blobs([...new Set(wanted.values())]);
+    const files = {};
+    for (const [rel, sha] of wanted) if (texts.get(sha) != null) files[rel] = texts.get(sha);
+    return { files, dirs, branch, oid };
+  }
+
+  /** sha → text for these blobs, from this instance's cache where possible (null = binary). */
+  async blobs(shas) {
+    const cache = this.blobCache;
+    const missing = shas.filter((sha) => !cache.has(sha));
+    const batches = [];
+    for (let i = 0; i < missing.length; i += BLOB_BATCH) batches.push(missing.slice(i, i + BLOB_BATCH));
+    const run = async (batch) => {
+      const out = await (await this.api('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: blobQuery(batch), variables: { owner: this.config.owner, name: this.config.name } }),
+      })).json();
+      if (out.errors?.length) throw new GitHubError(`GitHub GraphQL: ${out.errors.map((e) => e.message).join('; ')}`, 502);
+      batch.forEach((sha, i) => cache.set(sha, out.data?.repository?.[`b${i}`]?.text ?? null));
+    };
+    for (let i = 0; i < batches.length; i += BLOB_PARALLEL) await Promise.all(batches.slice(i, i + BLOB_PARALLEL).map(run));
+    // Keep only what this tree uses, so the cache never outgrows one copy of the workspace.
+    const keep = new Set(shas);
+    for (const sha of cache.keys()) if (!keep.has(sha)) cache.delete(sha);
+    return cache;
   }
 
   /** Open issues as next.mjs lists them (every open issue; the label is a hint). */

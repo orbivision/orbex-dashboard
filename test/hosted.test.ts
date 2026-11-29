@@ -104,26 +104,37 @@ function fakeGitHub(root: string, { prefix = '' } = {}) {
   const written = new Map<string, string | null>(); // repo path → text, or null once deleted
   const read = (rel: string) => { const f = path.join(root, rel); return existsSync(f) && statSync(f).isFile() ? { text: readFileSync(f, 'utf8'), isBinary: false } : null; };
   const current = (p: string) => (written.has(p) ? written.get(p)! : read(p.slice(prefix.length))?.text ?? null);
-  const tree = (rel: string, depth: number): any => {
-    const d = path.join(root, rel);
-    if (!existsSync(d) || !statSync(d).isDirectory()) return null;
-    return { entries: readdirSync(d).map((name) => {
-      const isDir = statSync(path.join(d, name)).isDirectory();
-      return { name, type: isDir ? 'tree' : 'blob', object: isDir ? (depth > 1 ? tree(path.join(rel, name), depth - 1) : {}) : read(path.join(rel, name)) };
-    }) };
+  // The tree as GitHub's recursive listing reports it: every path under root, with blob shas.
+  const listing = () => {
+    const out: { path: string; type: string; sha: string }[] = [];
+    const walk = (rel: string) => {
+      for (const name of readdirSync(path.join(root, rel))) {
+        const r = rel ? `${rel}/${name}` : name;
+        if (statSync(path.join(root, r)).isDirectory()) { out.push({ path: prefix + r, type: 'tree', sha: 't' }); walk(r); }
+        else { const text = readFileSync(path.join(root, r), 'utf8'); blobs.set(blobSha(text), text); out.push({ path: prefix + r, type: 'blob', sha: blobSha(text) }); }
+      }
+    };
+    walk('');
+    if (prefix) out.unshift({ path: prefix.replace(/\/$/, ''), type: 'tree', sha: 't' });
+    return out;
   };
-  const strip = (expr: string) => expr.replace(/^refs\/heads\/main:/, '').slice(prefix.length);
+  const blobs = new Map<string, string>();
+  const calls: string[] = [];
   const f = (async (url: string, init: RequestInit = {}) => {
     const u = new URL(url);
     expect((init.headers as Record<string, string>).authorization).toBe('Bearer tok');
     if (u.pathname === '/repos/o/ws') return Response.json({ default_branch: 'main' });
+    calls.push(u.pathname);
+    if (u.pathname === '/repos/o/ws/commits/main') return new Response('abcdef1234567890\n');
+    if (u.pathname === '/repos/o/ws/git/trees/abcdef1234567890') {
+      expect(u.searchParams.get('recursive')).toBe('1');
+      return Response.json({ sha: 'tree', tree: listing(), truncated: false });
+    }
     if (u.pathname === '/graphql') {
-      const v = JSON.parse(String(init.body)).variables;
-      return Response.json({ data: { repository: {
-        ref: { name: 'main', target: { oid: 'abcdef1234567890' } },
-        marker: read(strip(v.marker)), backlog: read(strip(v.backlog)),
-        projects: tree(strip(v.projects), 2), memory: tree(strip(v.memory), 1), inbox: tree(strip(v.inbox), 1),
-      } } });
+      const query = JSON.parse(String(init.body)).query as string;
+      const repository: Record<string, unknown> = {};
+      for (const [, alias, oid] of query.matchAll(/(b\d+): object\(oid: "([0-9a-f]+)"\)/g)) repository[alias] = blobs.has(oid) ? { text: blobs.get(oid) } : null;
+      return Response.json({ data: { repository } });
     }
     if (u.pathname === '/repos/o/ws/issues') return Response.json([
       { number: 4, title: 'From the phone', created_at: '2026-11-01T00:00:00Z', html_url: 'https://github.com/o/ws/issues/4', labels: [] },
@@ -151,7 +162,7 @@ function fakeGitHub(root: string, { prefix = '' } = {}) {
     }
     throw new Error(`unexpected ${init.method ?? 'GET'} ${url}`);
   }) as unknown as typeof fetch;
-  return { fetch: f, commits };
+  return { fetch: f, commits, calls };
 }
 
 describe.skipIf(!existsSync(SAMPLE))('GitHubSource on the sample workspace', () => {
@@ -172,6 +183,18 @@ describe.skipIf(!existsSync(SAMPLE))('GitHubSource on the sample workspace', () 
     expect(h.next.inbox.filter((i: any) => i.source === 'issue').map((i: any) => i.number)).toEqual([4]); // PRs dropped
     expect(h.next.inboxError).toBeNull();
     expect(h.git).toMatchObject({ sha: 'abcdef1', dirty: false, behind: null, githubBase: 'https://github.com/o/ws/blob/main/' });
+  });
+
+  it('downloads each file once per warm instance, and only the producers\' inputs', async () => {
+    const fake = fakeGitHub(SAMPLE);
+    const gh = new GitHubSource(cfg, { orbexScripts: scripts, fetch: fake.fetch });
+    await gh.snapshot();
+    const first = fake.calls.filter((c) => c === '/graphql').length;
+    expect(first).toBeGreaterThan(0);
+    await gh.snapshot();
+    expect(fake.calls.filter((c) => c === '/graphql').length).toBe(first); // nothing changed → no blob fetch
+    expect([...gh.blobCache!.values()].every((t) => typeof t === 'string')).toBe(true);
+    expect(gh.blobCache!.size).toBeLessThan(readdirSync(SAMPLE, { recursive: true }).length); // README etc. never fetched
   });
 
   it('honours a workspace in a subdirectory', async () => {
