@@ -81,7 +81,17 @@ describe('API handlers', () => {
   });
   it('reports the session', async () => {
     const r = await createApi({ source: fakeSource(), auth: noAuth })(req('/api/session'));
-    expect(await r!.json()).toMatchObject({ ok: true, user: null, auth: 'none', source: 'local', canCapture: true });
+    expect(await r!.json()).toMatchObject({ ok: true, user: null, auth: 'none', source: 'local', canCapture: true, account: null });
+  });
+  it('shows the signed-in user as the account, else the source\'s, else none', async () => {
+    const gh = { login: 'cli-user', name: null, avatar: null, via: 'gh' };
+    const session = async (source: object, auth: object = noAuth) =>
+      (await (await createApi({ source: source as never, auth: auth as never })(req('/api/session')))!.json()).account;
+    expect(await session(fakeSource({ account: async () => gh }))).toEqual(gh);
+    expect(await session(fakeSource({ account: async () => { throw new Error('gh missing'); } }))).toBeNull();
+    const alice = { provider: 'github', id: '7', login: 'alice', name: 'Alice', avatar: 'https://a/x.png' };
+    expect(await session(fakeSource({ account: async () => gh }), { kind: 'github', user: async () => alice }))
+      .toEqual({ login: 'alice', name: 'Alice', avatar: 'https://a/x.png', via: 'sign-in' });
   });
   it('serves a plan only by project id, never by path', async () => {
     const api = createApi({ source: fakeSource(), auth: noAuth });
