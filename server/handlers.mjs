@@ -2,7 +2,8 @@
 // node:http server (server/index.mjs) and as Netlify Functions (netlify/). Nothing in here
 // knows which runtime, which source (local checkout or GitHub), or which auth is in use.
 //
-//   GET  /api/session            who is signed in, which source, whether capture is possible
+//   GET  /api/session            who is signed in, which source, whether capture is possible, and
+//                                the GitHub account to show (the signed-in user, else the source's)
 //   GET  /api/snapshot[?fresh=1] the producers' output + metadata, cached ≤ cacheMs
 //   GET  /api/plan?id=ORBI-12    one project's plan.md, raw — id looked up in the index, never a path
 //   POST /api/inbox              { title, body? } → creates one inbox/ file
@@ -102,6 +103,9 @@ export function createApi({ source, auth, cacheMs = 60_000 }) {
       name: source.name,
       canCapture: typeof source.capture === 'function',
       canEdit: typeof source.editInbox === 'function',
+      account: user
+        ? { login: user.login, name: user.name ?? null, avatar: user.avatar ?? null, via: 'sign-in' }
+        : await Promise.resolve(source.account?.()).catch(() => null) ?? null,
     }),
 
     'GET /api/snapshot': async (req) => {

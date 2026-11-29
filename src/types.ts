@@ -62,6 +62,10 @@ export interface Session {
   canCapture: boolean;
   /** The source can edit and discard captures (ORBI-92 addendum). Older servers omit it. */
   canEdit?: boolean;
+  /** The GitHub account to show in the nav: the signed-in user (hosted), or the `gh` CLI's (local). */
+  account?: Account | null;
 }
+
+export interface Account { login: string; name: string | null; avatar: string | null; via: 'sign-in' | 'gh' }
 
 export type SnapshotResponse = { ok: true; snapshot: Snapshot } | { ok: false; error: string };

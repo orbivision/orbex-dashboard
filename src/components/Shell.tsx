@@ -1,7 +1,7 @@
 // App shell (ORBI-92): a left rail on desktop; under 768px a top bar whose menu opens the same
 // nav as a drawer. Capture lives here so it's one click from every view.
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Session } from '../types';
+import type { Account, Session } from '../types';
 import { Link } from '../router';
 import { LOGO, ThemeToggle } from './Header';
 
@@ -57,22 +57,48 @@ function Nav({ path, session, inboxCount, onCapture, onNavigate }: {
           })}
         </ul>
       </nav>
-      <div className="mt-auto grid gap-3 px-2 text-sm">
+      <div className="mt-auto grid gap-3 text-sm">
         {session && (
-          <p className="text-muted">
+          <p className="px-2 text-muted">
             <span className="text-ink-2 font-medium">{session.name}</span><br />
             {session.source === 'github' ? 'hosted · from GitHub' : 'local checkout'}
           </p>
         )}
-        {session?.user && (
-          <div className="flex items-center gap-2">
-            {session.user.avatar && <img src={session.user.avatar} alt="" width={24} height={24} className="rounded-full" />}
-            <span className="text-ink-2 truncate">{session.user.login}</span>
-            <a href="/auth/logout" className="ml-auto text-muted hover:text-accent">Sign out</a>
-          </div>
-        )}
-        <div><ThemeToggle /></div>
+        <div className="px-2"><ThemeToggle /></div>
+        {session?.account && <AccountCard account={session.account} />}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Who this dashboard is acting as on GitHub: the signed-in user when hosted, or — locally, where
+ * there's no sign-in — the account the `gh` CLI is signed in as, which is what reads the Issues.
+ */
+function AccountCard({ account: a }: { account: Account }) {
+  const avatar = a.avatar ? `${a.avatar}${a.avatar.includes('?') ? '&' : '?'}s=64` : null;
+  return (
+    <div className="flex items-center gap-2 border-t border-ring pt-3 px-2">
+      <a
+        href={`https://github.com/${encodeURIComponent(a.login)}`}
+        target="_blank"
+        rel="noreferrer"
+        title={a.via === 'gh' ? `GitHub CLI signed in as ${a.login}` : `Signed in to GitHub as ${a.login}`}
+        className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg no-underline"
+      >
+        {avatar
+          ? <img src={avatar} alt="" width={32} height={32} className="size-8 shrink-0 rounded-full bg-code ring-1 ring-ring" />
+          : <span className="grid size-8 shrink-0 place-items-center rounded-full bg-code font-semibold text-ink-2" aria-hidden>{a.login[0]?.toUpperCase()}</span>}
+        <span className="min-w-0 leading-tight">
+          <span className="block truncate font-medium text-ink group-hover:underline">{a.name || a.login}</span>
+          <span className="block truncate text-xs text-muted">{a.name ? `@${a.login} · ` : ''}{a.via === 'gh' ? 'via gh CLI' : 'GitHub'}</span>
+        </span>
+      </a>
+      {a.via === 'sign-in' && (
+        <a href="/auth/logout" aria-label="Sign out" title="Sign out" className="shrink-0 rounded-md p-1.5 text-muted hover:bg-code hover:text-accent">
+          {icon('M6 2.5H3.5v11H6M10.5 5l3 3-3 3M13.5 8H6.5')}
+        </a>
+      )}
     </div>
   );
 }

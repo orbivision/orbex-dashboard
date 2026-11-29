@@ -6,6 +6,8 @@
 
 import { open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { buildSnapshot } from '../snapshot.mjs';
 import { blobSha, captureContent, captureFilename, captureItem, conflict, editedContent, gone, isInboxName } from '../capture.mjs';
@@ -20,6 +22,22 @@ export class LocalSource {
 
   get name() {
     return path.basename(this.ws.root);
+  }
+
+  /**
+   * The GitHub account this server reaches GitHub as — the `gh` CLI's, since that's what next.mjs
+   * reads Issues with. Shown in the nav; looked up once. `null` when gh is off, missing or signed
+   * out: nothing here depends on it, so a failure only hides the nav's account section.
+   */
+  account() {
+    if (this.options.noGh) return Promise.resolve(null);
+    this.accountP ??= promisify(execFile)('gh', ['api', 'user'], { timeout: 10_000 })
+      .then(({ stdout }) => {
+        const me = JSON.parse(stdout);
+        return me.login ? { login: me.login, name: me.name ?? null, avatar: me.avatar_url ?? null, via: 'gh' } : null;
+      })
+      .catch(() => { this.accountP = null; return null; }); // retry on the next session load
+    return this.accountP;
   }
 
   async snapshot() {
