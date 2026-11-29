@@ -1,5 +1,5 @@
-// SVG charts, ported from orbex's dashboard.mjs. Two series at most, fixed slot order
-// (s1 magenta, s2 orange). Every chart has a legend or a title naming its series, native
+// SVG charts, ported from orbex's dashboard.mjs. Two series at most, and each colour means
+// one thing on every chart: s1 (magenta) is CLOSED work, s2 (orange) is opened / still open. Every chart has a legend or a title naming its series, native
 // <title> tooltips, and a table view.
 
 import type { Project, Snapshot } from '../types';
@@ -40,7 +40,7 @@ export function Throughput({ projects, today }: { projects: Project[]; today: nu
     <Figure
       title="Throughput"
       caption={`Projects opened and closed per week, last ${WEEKS} weeks — ${totals.opened} opened, ${totals.closed} closed.`}
-      legend={<Legend items={[['bg-s1', 'Opened'], ['bg-s2', 'Closed']]} />}
+      legend={<Legend items={[['bg-s2', 'Opened'], ['bg-s1', 'Closed']]} />}
     >
       <div className={plot}>
         <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Projects opened and closed per week">
@@ -57,7 +57,7 @@ export function Throughput({ projects, today }: { projects: Project[]; today: nu
                 {(['opened', 'closed'] as const).map((k, j) => {
                   const v = w[k]; if (!v) return null;
                   const h = (v / max) * plotH;
-                  return <path key={k} className={j ? 'fill-s2' : 'fill-s1'} d={bar(x0 + j * (bw + 2), T + plotH - h, bw, h)}><title>{`Week of ${short(w.t)}: ${v} ${k}`}</title></path>;
+                  return <path key={k} className={j ? 'fill-s1' : 'fill-s2'} d={bar(x0 + j * (bw + 2), T + plotH - h, bw, h)}><title>{`Week of ${short(w.t)}: ${v} ${k}`}</title></path>;
                 })}
                 {i % 2 === 0 && <text className="fill-axis" x={L + i * slot + slot / 2} y={H - 8} textAnchor="middle">{short(w.t)}</text>}
               </g>
